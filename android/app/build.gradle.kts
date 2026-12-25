@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.prism.contacts.prism_contacts"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
