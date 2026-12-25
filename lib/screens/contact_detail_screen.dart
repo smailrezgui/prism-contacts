@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../models/contact.dart';
 import '../services/action_launcher.dart';
 import '../services/contacts_service.dart';
+import '../services/telephony_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/ai_avatar_sheet.dart';
 import '../widgets/calling_overlay.dart';
@@ -34,11 +35,35 @@ class ContactDetailScreen extends StatefulWidget {
 class _ContactDetailScreenState extends State<ContactDetailScreen> {
   late Contact _contact;
   bool _expandedBio = false;
+  List<SimCard> _simCards = const [];
+  int? _selectedSimId;
 
   @override
   void initState() {
     super.initState();
     _contact = widget.contact;
+    _loadSims();
+  }
+
+  Future<void> _loadSims() async {
+    final sims = await TelephonyService.getSimCards();
+    final preferredId = await TelephonyService.getPreferredSimId();
+    if (!mounted) return;
+    int? chosen = preferredId;
+    if (sims.isNotEmpty &&
+        (chosen == null || !sims.any((s) => s.subscriptionId == chosen))) {
+      chosen = sims.first.subscriptionId;
+    }
+    setState(() {
+      _simCards = sims;
+      _selectedSimId = chosen;
+    });
+  }
+
+  Future<void> _selectSim(SimCard sim) async {
+    HapticFeedback.selectionClick();
+    setState(() => _selectedSimId = sim.subscriptionId);
+    await TelephonyService.setPreferredSimId(sim.subscriptionId);
   }
 
   void _emitUpdate(Contact updated) {
@@ -67,7 +92,10 @@ class _ContactDetailScreenState extends State<ContactDetailScreen> {
     if (mounted) {
       _emitUpdate(_contact.copyWith(lastCall: 'Just now'));
     }
-    final ok = await ActionLauncher.launchCall(_contact.phone);
+    final ok = await TelephonyService.makeCallWithSim(
+      phone: _contact.phone,
+      subscriptionId: _selectedSimId,
+    );
     if (!ok && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -635,6 +663,73 @@ class _ContactDetailScreenState extends State<ContactDetailScreen> {
                           ),
                         ),
                       ),
+                      if (_simCards.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        SizedBox(
+                          height: 36,
+                          child: ListView.separated(
+                            scrollDirection: Axis.horizontal,
+                            itemCount: _simCards.length,
+                            separatorBuilder: (_, _) =>
+                                const SizedBox(width: 8),
+                            itemBuilder: (_, idx) {
+                              final sim = _simCards[idx];
+                              final active =
+                                  sim.subscriptionId == _selectedSimId;
+                              return GestureDetector(
+                                onTap: () => _selectSim(sim),
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 200),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 6,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    gradient: active
+                                        ? AppTheme.activePillGradient
+                                        : null,
+                                    color: active
+                                        ? null
+                                        : AppTheme.cardDark
+                                            .withValues(alpha: 0.88),
+                                    borderRadius: BorderRadius.circular(18),
+                                    border: Border.all(
+                                      color: active
+                                          ? Colors.transparent
+                                          : AppTheme.cardBorder,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.sim_card_rounded,
+                                        size: 14,
+                                        color: active
+                                            ? Colors.white
+                                            : AppTheme.accentCyan,
+                                      ),
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        sim.label,
+                                        style: TextStyle(
+                                          color: active
+                                              ? Colors.white
+                                              : AppTheme.textSecondary,
+                                          fontSize: 12,
+                                          fontWeight: active
+                                              ? FontWeight.w700
+                                              : FontWeight.w500,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 12),
 
                       // Split info card (Name | Status + description + notes)

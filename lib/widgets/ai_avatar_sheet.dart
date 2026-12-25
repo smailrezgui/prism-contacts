@@ -37,8 +37,13 @@ class AiAvatarSheet extends StatefulWidget {
 
 class _AiAvatarSheetState extends State<AiAvatarSheet> {
   final _promptCtrl = TextEditingController();
+  final _apiKeyCtrl = TextEditingController();
   String _selectedStyle = '3D Toy';
+  String _selectedModel = AiAvatarService.availableModels.first;
   bool _generating = false;
+  bool _showApiKeyEditor = true;
+  bool _obscureKey = true;
+  bool _hasSavedKey = false;
   String? _generatedPath;
   String? _error;
 
@@ -55,17 +60,65 @@ class _AiAvatarSheetState extends State<AiAvatarSheet> {
   void initState() {
     super.initState();
     _promptCtrl.text = 'cool ${widget.contact.role.toLowerCase()} portrait';
+    _loadPrefs();
+  }
+
+  Future<void> _loadPrefs() async {
+    final savedKey = await AiAvatarService.getApiKey();
+    final savedModel = await AiAvatarService.getSelectedModel();
+    if (!mounted) return;
+    setState(() {
+      _selectedModel = AiAvatarService.availableModels.contains(savedModel)
+          ? savedModel
+          : AiAvatarService.availableModels.first;
+      if (savedKey != null && savedKey.trim().isNotEmpty) {
+        _apiKeyCtrl.text = savedKey.trim();
+        _hasSavedKey = true;
+        _showApiKeyEditor = false;
+      }
+    });
   }
 
   @override
   void dispose() {
     _promptCtrl.dispose();
+    _apiKeyCtrl.dispose();
     super.dispose();
+  }
+
+  String _modelDisplayName(String modelId) {
+    if (modelId.contains('3')) return 'Nano Banana 3';
+    return 'Nano Banana 2.1';
+  }
+
+  Future<void> _selectModel(String model) async {
+    HapticFeedback.selectionClick();
+    setState(() => _selectedModel = model);
+    await AiAvatarService.setSelectedModel(model);
+  }
+
+  Future<void> _saveApiKeyIfPresent() async {
+    final key = _apiKeyCtrl.text.trim();
+    if (key.isEmpty) return;
+    await AiAvatarService.setApiKey(key);
+    if (!mounted) return;
+    setState(() {
+      _hasSavedKey = true;
+    });
   }
 
   Future<void> _generate() async {
     final prompt = _promptCtrl.text.trim();
+    final key = _apiKeyCtrl.text.trim();
     if (prompt.isEmpty || _generating) return;
+
+    if (key.isEmpty) {
+      setState(() {
+        _showApiKeyEditor = true;
+        _error = 'Enter your Gemini API key from aistudio.google.com/apikey';
+      });
+      return;
+    }
 
     HapticFeedback.selectionClick();
     setState(() {
@@ -73,16 +126,21 @@ class _AiAvatarSheetState extends State<AiAvatarSheet> {
       _error = null;
     });
 
+    await _saveApiKeyIfPresent();
+
     try {
       final path = await AiAvatarService.generateAvatar(
         contactId: widget.contact.id,
         prompt: prompt,
         style: _selectedStyle,
+        model: _selectedModel,
+        apiKey: key,
       );
       if (!mounted) return;
       setState(() {
         _generatedPath = path;
         _generating = false;
+        _showApiKeyEditor = false;
       });
     } catch (e) {
       if (!mounted) return;
@@ -148,7 +206,7 @@ class _AiAvatarSheetState extends State<AiAvatarSheet> {
                 Container(
                   width: 34,
                   height: 34,
-                  decoration: BoxDecoration(
+                  decoration: const BoxDecoration(
                     shape: BoxShape.circle,
                     gradient: AppTheme.activePillGradient,
                   ),
@@ -164,18 +222,18 @@ class _AiAvatarSheetState extends State<AiAvatarSheet> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Generate AI Avatar',
+                        'Gemini Nano Banana Avatar',
                         style: TextStyle(
                           color: AppTheme.textPrimary,
-                          fontSize: 20,
+                          fontSize: 18.5,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
                       Text(
-                        'Describe a look and bring it to life in 3D',
+                        'Render a custom living 3D portrait with Gemini',
                         style: TextStyle(
                           color: AppTheme.textSecondary,
-                          fontSize: 12.5,
+                          fontSize: 12,
                         ),
                       ),
                     ],
@@ -195,18 +253,201 @@ class _AiAvatarSheetState extends State<AiAvatarSheet> {
                   ),
               ],
             ),
-            const SizedBox(height: 18),
+            const SizedBox(height: 14),
+
+            // Model selector pills (Nano Banana 2.1 / Nano Banana 3)
+            Row(
+              children: AiAvatarService.availableModels.map((modelId) {
+                final active = _selectedModel == modelId;
+                return Expanded(
+                  child: Padding(
+                    padding: EdgeInsets.only(
+                      right: modelId == AiAvatarService.availableModels.first
+                          ? 8
+                          : 0,
+                    ),
+                    child: GestureDetector(
+                      onTap: _generating ? null : () => _selectModel(modelId),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 200),
+                        padding: const EdgeInsets.symmetric(vertical: 9),
+                        decoration: BoxDecoration(
+                          gradient: active ? AppTheme.activePillGradient : null,
+                          color: active ? null : AppTheme.cardDark,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(
+                            color: active
+                                ? Colors.transparent
+                                : AppTheme.cardBorder,
+                          ),
+                        ),
+                        child: Center(
+                          child: Text(
+                            _modelDisplayName(modelId),
+                            style: TextStyle(
+                              color: active
+                                  ? Colors.white
+                                  : AppTheme.textSecondary,
+                              fontSize: 12.5,
+                              fontWeight:
+                                  active ? FontWeight.w700 : FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 12),
+
+            // Collapsible Gemini API Key row
+            if (!_showApiKeyEditor && _hasSavedKey)
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: AppTheme.cardDark.withValues(alpha: 0.85),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: AppTheme.cardBorder),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.verified_user_outlined,
+                      color: AppTheme.accentMint,
+                      size: 16,
+                    ),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'Gemini API key saved',
+                        style: TextStyle(
+                          color: AppTheme.textSecondary,
+                          fontSize: 12.5,
+                        ),
+                      ),
+                    ),
+                    GestureDetector(
+                      onTap: () => setState(() => _showApiKeyEditor = true),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.08),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: const Text(
+                          'Edit Key',
+                          style: TextStyle(
+                            color: AppTheme.accentCyan,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: _apiKeyCtrl,
+                    enabled: !_generating,
+                    obscureText: _obscureKey,
+                    onChanged: (v) {
+                      final trimmed = v.trim();
+                      if (trimmed.isNotEmpty) {
+                        AiAvatarService.setApiKey(trimmed);
+                      }
+                    },
+                    style: const TextStyle(
+                      color: AppTheme.textPrimary,
+                      fontSize: 13.5,
+                    ),
+                    decoration: InputDecoration(
+                      labelText: 'Gemini API Key',
+                      labelStyle: const TextStyle(
+                        color: AppTheme.textSecondary,
+                        fontSize: 12.5,
+                      ),
+                      hintText: 'Get key at aistudio.google.com/apikey',
+                      hintStyle: const TextStyle(
+                        color: AppTheme.textMuted,
+                        fontSize: 12,
+                      ),
+                      prefixIcon: const Icon(
+                        Icons.key_rounded,
+                        color: AppTheme.accentCyan,
+                        size: 18,
+                      ),
+                      suffixIcon: IconButton(
+                        onPressed: () =>
+                            setState(() => _obscureKey = !_obscureKey),
+                        icon: Icon(
+                          _obscureKey
+                              ? Icons.visibility_rounded
+                              : Icons.visibility_off_rounded,
+                          color: AppTheme.textMuted,
+                          size: 18,
+                        ),
+                      ),
+                      filled: true,
+                      fillColor: AppTheme.cardDark,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 11,
+                      ),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide:
+                            const BorderSide(color: AppTheme.cardBorder),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide:
+                            const BorderSide(color: AppTheme.cardBorder),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide:
+                            const BorderSide(color: AppTheme.accentPink),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  const Padding(
+                    padding: EdgeInsets.only(left: 4),
+                    child: Text(
+                      'Get key at aistudio.google.com/apikey',
+                      style: TextStyle(
+                        color: AppTheme.textMuted,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            const SizedBox(height: 16),
 
             // Living avatar preview card
             Center(
               child: SizedBox(
-                width: 168,
-                height: 212,
+                width: 158,
+                height: 202,
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
                     LivingAvatarCard(
-                      key: ValueKey(_generatedPath ?? widget.contact.avatarAsset),
+                      key: ValueKey(
+                        _generatedPath ?? widget.contact.avatarAsset,
+                      ),
                       contact: previewContact,
                       borderRadius: BorderRadius.circular(24),
                       zoomScale: 1.06,
@@ -215,22 +456,23 @@ class _AiAvatarSheetState extends State<AiAvatarSheet> {
                     if (_generating)
                       Container(
                         decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.58),
+                          color: Colors.black.withValues(alpha: 0.6),
                           borderRadius: BorderRadius.circular(24),
                         ),
-                        child: const Column(
+                        child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            CircularProgressIndicator(
+                            const CircularProgressIndicator(
                               color: AppTheme.accentCyan,
                               strokeWidth: 2.8,
                             ),
-                            SizedBox(height: 12),
+                            const SizedBox(height: 12),
                             Text(
-                              'Generating...',
-                              style: TextStyle(
+                              'Rendering with\n${_modelDisplayName(_selectedModel)}...',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
                                 color: Colors.white,
-                                fontSize: 13,
+                                fontSize: 12,
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
@@ -265,7 +507,7 @@ class _AiAvatarSheetState extends State<AiAvatarSheet> {
                 ),
               ),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 14),
 
             // Prompt input
             TextField(
@@ -388,7 +630,7 @@ class _AiAvatarSheetState extends State<AiAvatarSheet> {
                 ),
               ),
             ],
-            const SizedBox(height: 18),
+            const SizedBox(height: 16),
 
             // Actions
             Row(

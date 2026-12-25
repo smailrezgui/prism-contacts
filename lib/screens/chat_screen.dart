@@ -5,6 +5,7 @@ import '../models/contact.dart';
 import '../services/action_launcher.dart';
 import '../services/contacts_service.dart';
 import '../services/messages_service.dart';
+import '../services/telephony_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/grid_background.dart';
 import '../widgets/living_avatar.dart';
@@ -22,8 +23,11 @@ class _ChatScreenState extends State<ChatScreen> {
   final _inputCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
   List<ChatMessage> _messages = const [];
+  List<SimCard> _simCards = const [];
+  int? _selectedSimId;
   bool _loading = true;
   bool _sending = false;
+  bool _requestingSim = false;
 
   static const _quickReplies = [
     'On my way!',
@@ -35,7 +39,7 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void initState() {
     super.initState();
-    _loadMessages();
+    _loadInitial();
   }
 
   @override
@@ -45,14 +49,66 @@ class _ChatScreenState extends State<ChatScreen> {
     super.dispose();
   }
 
-  Future<void> _loadMessages() async {
+  Future<void> _loadInitial() async {
     final msgs = await MessagesService.getMessages(widget.contact.id);
+    final sims = await TelephonyService.getSimCards();
+    final preferredId = await TelephonyService.getPreferredSimId();
     if (!mounted) return;
+    int? chosen = preferredId;
+    if (sims.isNotEmpty &&
+        (chosen == null || !sims.any((s) => s.subscriptionId == chosen))) {
+      chosen = sims.first.subscriptionId;
+    }
     setState(() {
       _messages = msgs;
+      _simCards = sims;
+      _selectedSimId = chosen;
       _loading = false;
     });
     _scrollToBottom();
+  }
+
+  Future<void> _requestSimAccess() async {
+    if (_requestingSim) return;
+    setState(() => _requestingSim = true);
+    HapticFeedback.selectionClick();
+    final granted = await TelephonyService.requestPermissions();
+    final sims = await TelephonyService.getSimCards();
+    final preferredId = await TelephonyService.getPreferredSimId();
+    if (!mounted) return;
+    int? chosen = preferredId;
+    if (sims.isNotEmpty &&
+        (chosen == null || !sims.any((s) => s.subscriptionId == chosen))) {
+      chosen = sims.first.subscriptionId;
+    }
+    setState(() {
+      _simCards = sims;
+      _selectedSimId = chosen;
+      _requestingSim = false;
+    });
+    if (!granted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'SMS & Phone permissions needed for direct in-app sending',
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _selectSim(SimCard sim) async {
+    HapticFeedback.selectionClick();
+    setState(() => _selectedSimId = sim.subscriptionId);
+    await TelephonyService.setPreferredSimId(sim.subscriptionId);
+  }
+
+  String _simShortLabel() {
+    if (_simCards.isEmpty) return 'SIM';
+    for (final s in _simCards) {
+      if (s.subscriptionId == _selectedSimId) return 'SIM ${s.slotIndex + 1}';
+    }
+    return 'SIM 1';
   }
 
   void _scrollToBottom() {
@@ -69,7 +125,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _sendMessage({
     String? overrideText,
-    bool viaSms = false,
+    bool forceExternalSms = false,
   }) async {
     final text = (overrideText ?? _inputCtrl.text).trim();
     if (text.isEmpty || _sending) return;
@@ -77,25 +133,23 @@ class _ChatScreenState extends State<ChatScreen> {
     HapticFeedback.lightImpact();
     setState(() => _sending = true);
 
-    final msg = await MessagesService.sendMessage(
-      contactId: widget.contact.id,
-      text: text,
-      sentViaSms: viaSms,
-    );
-
     if (overrideText == null) {
       _inputCtrl.clear();
     }
 
-    if (mounted) {
-      setState(() {
-        _messages = [..._messages, msg];
-        _sending = false;
-      });
-      _scrollToBottom();
-    }
-
-    if (viaSms) {
+    if (forceExternalSms) {
+      final msg = await MessagesService.sendMessage(
+        contactId: widget.contact.id,
+        text: text,
+        sentViaSms: true,
+      );
+      if (mounted) {
+        setState(() {
+          _messages = [..._messages, msg];
+          _sending = false;
+        });
+        _scrollToBottom();
+      }
       final launched = await ActionLauncher.launchSms(
         widget.contact.phone,
         body: text,
@@ -109,16 +163,72 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
         );
       }
+      return;
+    }
+
+    // Attempt direct real SMS sending via selected SIM
+    if (_simCards.isEmpty) {
+      await TelephonyService.requestPermissions();
+      final refreshedSims = await TelephonyService.getSimCards();
+      if (mounted && refreshedSims.isNotEmpty) {
+        setState(() {
+          _simCards = refreshedSims;
+          _selectedSimId ??= refreshedSims.first.subscriptionId;
+        });
+      }
+    }
+
+    final result = await TelephonyService.sendRealSms(
+      phone: widget.contact.phone,
+      message: text,
+      subscriptionId: _selectedSimId,
+    );
+
+    final msg = await MessagesService.sendMessage(
+      contactId: widget.contact.id,
+      text: text,
+      sentViaSms: result.sent,
+    );
+
+    if (mounted) {
+      setState(() {
+        _messages = [..._messages, msg];
+        _sending = false;
+      });
+      _scrollToBottom();
+
+      if (!result.sent) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              result.error ?? 'Could not send SMS directly — saved in chat',
+            ),
+            action: SnackBarAction(
+              label: 'SMS App',
+              textColor: AppTheme.accentCyan,
+              onPressed: () => ActionLauncher.launchSms(
+                widget.contact.phone,
+                body: text,
+              ),
+            ),
+          ),
+        );
+      }
     }
   }
 
   Future<void> _callDialer() async {
     HapticFeedback.selectionClick();
     await ContactsService.logCall(widget.contact, 'Dialer');
-    final ok = await ActionLauncher.launchCall(widget.contact.phone);
+    final ok = await TelephonyService.makeCallWithSim(
+      phone: widget.contact.phone,
+      subscriptionId: _selectedSimId,
+    );
     if (!ok && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not open dialer for ${widget.contact.phone}')),
+        SnackBar(
+          content: Text('Could not open dialer for ${widget.contact.phone}'),
+        ),
       );
     }
   }
@@ -173,6 +283,8 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   Widget build(BuildContext context) {
     final c = widget.contact;
+    final simLabel = _simShortLabel();
+
     return Scaffold(
       body: GridBackground(
         child: SafeArea(
@@ -180,7 +292,7 @@ class _ChatScreenState extends State<ChatScreen> {
             children: [
               // Top bar
               Padding(
-                padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+                padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(24),
                   child: BackdropFilter(
@@ -250,7 +362,7 @@ class _ChatScreenState extends State<ChatScreen> {
                           ),
                           IconButton(
                             onPressed: _callDialer,
-                            tooltip: 'Call in dialer',
+                            tooltip: 'Call in dialer ($simLabel)',
                             icon: Container(
                               width: 34,
                               height: 34,
@@ -314,6 +426,125 @@ class _ChatScreenState extends State<ChatScreen> {
                 ),
               ),
 
+              // Dual-SIM selector strip
+              SizedBox(
+                height: 38,
+                child: _simCards.isEmpty
+                    ? Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: GestureDetector(
+                            onTap: _requestSimAccess,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 6,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppTheme.cardDark.withValues(alpha: 0.85),
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(
+                                  color: AppTheme.accentCyan
+                                      .withValues(alpha: 0.4),
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  _requestingSim
+                                      ? const SizedBox(
+                                          width: 12,
+                                          height: 12,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 1.8,
+                                            color: AppTheme.accentCyan,
+                                          ),
+                                        )
+                                      : const Icon(
+                                          Icons.sim_card_outlined,
+                                          color: AppTheme.accentCyan,
+                                          size: 14,
+                                        ),
+                                  const SizedBox(width: 6),
+                                  const Text(
+                                    'Request SIM Access',
+                                    style: TextStyle(
+                                      color: AppTheme.accentCyan,
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      )
+                    : ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                        itemCount: _simCards.length,
+                        separatorBuilder: (_, _) => const SizedBox(width: 8),
+                        itemBuilder: (_, idx) {
+                          final sim = _simCards[idx];
+                          final active = sim.subscriptionId == _selectedSimId;
+                          return Center(
+                            child: GestureDetector(
+                              onTap: () => _selectSim(sim),
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 200),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 6,
+                                ),
+                                decoration: BoxDecoration(
+                                  gradient: active
+                                      ? AppTheme.activePillGradient
+                                      : null,
+                                  color: active
+                                      ? null
+                                      : AppTheme.cardDark
+                                          .withValues(alpha: 0.85),
+                                  borderRadius: BorderRadius.circular(16),
+                                  border: Border.all(
+                                    color: active
+                                        ? Colors.transparent
+                                        : AppTheme.cardBorder,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.sim_card_rounded,
+                                      size: 13,
+                                      color: active
+                                          ? Colors.white
+                                          : AppTheme.accentCyan,
+                                    ),
+                                    const SizedBox(width: 5),
+                                    Text(
+                                      sim.label,
+                                      style: TextStyle(
+                                        color: active
+                                            ? Colors.white
+                                            : AppTheme.textSecondary,
+                                        fontSize: 11.5,
+                                        fontWeight: active
+                                            ? FontWeight.w700
+                                            : FontWeight.w500,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+              ),
+
               // Message thread
               Expanded(
                 child: _loading
@@ -354,7 +585,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                     ),
                                     const SizedBox(height: 6),
                                     const Text(
-                                      'Send an instant in-app text or tap the SMS icon to hand off to your phone messaging app.',
+                                      'Send a real SMS directly from here using your selected SIM card, or tap the SMS icon to open your messaging app.',
                                       textAlign: TextAlign.center,
                                       style: TextStyle(
                                         color: AppTheme.textSecondary,
@@ -377,83 +608,115 @@ class _ChatScreenState extends State<ChatScreen> {
                                 alignment: msg.isMe
                                     ? Alignment.centerRight
                                     : Alignment.centerLeft,
-                                child: Container(
-                                  margin: const EdgeInsets.only(bottom: 10),
-                                  constraints: BoxConstraints(
-                                    maxWidth:
-                                        MediaQuery.of(context).size.width *
-                                            0.76,
-                                  ),
-                                  padding: const EdgeInsets.fromLTRB(
-                                    14,
-                                    10,
-                                    14,
-                                    8,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    gradient: msg.isMe
-                                        ? AppTheme.activePillGradient
-                                        : null,
-                                    color: msg.isMe
-                                        ? null
-                                        : AppTheme.cardDark
-                                            .withValues(alpha: 0.92),
-                                    borderRadius: BorderRadius.only(
-                                      topLeft: const Radius.circular(18),
-                                      topRight: const Radius.circular(18),
-                                      bottomLeft:
-                                          Radius.circular(msg.isMe ? 18 : 4),
-                                      bottomRight:
-                                          Radius.circular(msg.isMe ? 4 : 18),
+                                child: GestureDetector(
+                                  onTap: !msg.sentViaSms
+                                      ? () => ActionLauncher.launchSms(
+                                            c.phone,
+                                            body: msg.text,
+                                          )
+                                      : null,
+                                  child: Container(
+                                    margin: const EdgeInsets.only(bottom: 10),
+                                    constraints: BoxConstraints(
+                                      maxWidth:
+                                          MediaQuery.of(context).size.width *
+                                              0.78,
                                     ),
-                                    border: msg.isMe
-                                        ? null
-                                        : Border.all(
-                                            color: AppTheme.cardBorder,
-                                          ),
-                                  ),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.end,
-                                    children: [
-                                      Text(
-                                        msg.text,
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 14.5,
-                                          height: 1.35,
-                                        ),
+                                    padding: const EdgeInsets.fromLTRB(
+                                      14,
+                                      10,
+                                      14,
+                                      8,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      gradient: msg.isMe
+                                          ? AppTheme.activePillGradient
+                                          : null,
+                                      color: msg.isMe
+                                          ? null
+                                          : AppTheme.cardDark
+                                              .withValues(alpha: 0.92),
+                                      borderRadius: BorderRadius.only(
+                                        topLeft: const Radius.circular(18),
+                                        topRight: const Radius.circular(18),
+                                        bottomLeft:
+                                            Radius.circular(msg.isMe ? 18 : 4),
+                                        bottomRight:
+                                            Radius.circular(msg.isMe ? 4 : 18),
                                       ),
-                                      const SizedBox(height: 4),
-                                      Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          if (msg.sentViaSms) ...[
-                                            const Icon(
-                                              Icons.sms_outlined,
-                                              size: 11,
-                                              color: Colors.white70,
+                                      border: msg.isMe
+                                          ? null
+                                          : Border.all(
+                                              color: AppTheme.cardBorder,
                                             ),
-                                            const SizedBox(width: 3),
-                                            const Text(
-                                              'SMS · ',
-                                              style: TextStyle(
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.end,
+                                      children: [
+                                        Text(
+                                          msg.text,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 14.5,
+                                            height: 1.35,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 5),
+                                        Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 6,
+                                                vertical: 2,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: Colors.black
+                                                    .withValues(alpha: 0.22),
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                              ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Icon(
+                                                    msg.sentViaSms
+                                                        ? Icons.done_all_rounded
+                                                        : Icons.sms_outlined,
+                                                    size: 10,
+                                                    color: msg.sentViaSms
+                                                        ? AppTheme.accentMint
+                                                        : Colors.white70,
+                                                  ),
+                                                  const SizedBox(width: 3),
+                                                  Text(
+                                                    msg.sentViaSms
+                                                        ? 'Sent · $simLabel'
+                                                        : 'Saved (tap for SMS app)',
+                                                    style: const TextStyle(
+                                                      color: Colors.white70,
+                                                      fontSize: 9.5,
+                                                      fontWeight:
+                                                          FontWeight.w600,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                            const SizedBox(width: 6),
+                                            Text(
+                                              _formatTime(msg.timestamp),
+                                              style: const TextStyle(
                                                 color: Colors.white70,
-                                                fontSize: 10,
-                                                fontWeight: FontWeight.w600,
+                                                fontSize: 10.5,
                                               ),
                                             ),
                                           ],
-                                          Text(
-                                            _formatTime(msg.timestamp),
-                                            style: const TextStyle(
-                                              color: Colors.white70,
-                                              fontSize: 10.5,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ],
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 ),
                               );
@@ -524,7 +787,7 @@ class _ChatScreenState extends State<ChatScreen> {
                               textInputAction: TextInputAction.send,
                               onSubmitted: (_) => _sendMessage(),
                               decoration: const InputDecoration(
-                                hintText: 'Type a message...',
+                                hintText: 'Type an SMS message...',
                                 hintStyle: TextStyle(
                                   color: AppTheme.textMuted,
                                   fontSize: 14,
@@ -537,12 +800,12 @@ class _ChatScreenState extends State<ChatScreen> {
                           IconButton(
                             onPressed: _sending
                                 ? null
-                                : () => _sendMessage(viaSms: true),
-                            tooltip: 'Send via SMS app',
+                                : () => _sendMessage(forceExternalSms: true),
+                            tooltip: 'Open system SMS app',
                             icon: const Icon(
-                              Icons.sms_rounded,
+                              Icons.open_in_new_rounded,
                               color: AppTheme.accentCyan,
-                              size: 20,
+                              size: 19,
                             ),
                           ),
                           GestureDetector(
@@ -554,11 +817,19 @@ class _ChatScreenState extends State<ChatScreen> {
                                 shape: BoxShape.circle,
                                 gradient: AppTheme.activePillGradient,
                               ),
-                              child: const Icon(
-                                Icons.send_rounded,
-                                color: Colors.white,
-                                size: 18,
-                              ),
+                              child: _sending
+                                  ? const Padding(
+                                      padding: EdgeInsets.all(10),
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Colors.white,
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.send_rounded,
+                                      color: Colors.white,
+                                      size: 18,
+                                    ),
                             ),
                           ),
                         ],
