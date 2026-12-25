@@ -86,6 +86,7 @@ class Contact {
   final Uint8List? photoBytes;
   final int avatarPresetIndex;
   final String? notes;
+  final String? customAvatarPath;
 
   const Contact({
     required this.id,
@@ -110,6 +111,7 @@ class Contact {
     this.photoBytes,
     this.avatarPresetIndex = 0,
     this.notes,
+    this.customAvatarPath,
   });
 
   Contact copyWith({
@@ -131,6 +133,8 @@ class Contact {
     double? bobAmplitude,
     bool? isDeviceContact,
     Uint8List? photoBytes,
+    String? customAvatarPath,
+    bool clearCustomAvatarPath = false,
   }) {
     return Contact(
       id: id,
@@ -155,6 +159,9 @@ class Contact {
       photoBytes: photoBytes ?? this.photoBytes,
       avatarPresetIndex: avatarPresetIndex ?? this.avatarPresetIndex,
       notes: notes ?? this.notes,
+      customAvatarPath: clearCustomAvatarPath
+          ? null
+          : (customAvatarPath ?? this.customAvatarPath),
     );
   }
 

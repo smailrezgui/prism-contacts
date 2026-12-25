@@ -1,6 +1,34 @@
+import 'dart:io';
 import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 import '../models/contact.dart';
+
+Widget _buildAvatarImage(Contact contact, Alignment alignment) {
+  final customPath = contact.customAvatarPath;
+  if (customPath != null && customPath.isNotEmpty) {
+    final file = File(customPath);
+    if (file.existsSync()) {
+      return Image.file(
+        file,
+        fit: BoxFit.cover,
+        alignment: alignment,
+        filterQuality: FilterQuality.high,
+        errorBuilder: (_, _, _) => Image.asset(
+          contact.avatarAsset,
+          fit: BoxFit.cover,
+          alignment: alignment,
+          filterQuality: FilterQuality.high,
+        ),
+      );
+    }
+  }
+  return Image.asset(
+    contact.avatarAsset,
+    fit: BoxFit.cover,
+    alignment: alignment,
+    filterQuality: FilterQuality.high,
+  );
+}
 
 /// A GPU-accelerated living 3D avatar card with continuous floating,
 /// subtle 3D perspective tilt, breathing scale, shimmering light sweep,
@@ -157,12 +185,7 @@ class _LivingAvatarCardState extends State<LivingAvatarCard>
                 ],
               );
             },
-            child: Image.asset(
-              c.avatarAsset,
-              fit: BoxFit.cover,
-              alignment: widget.imageAlignment,
-              filterQuality: FilterQuality.high,
-            ),
+            child: _buildAvatarImage(c, widget.imageAlignment),
           ),
         ),
       ),
@@ -266,11 +289,7 @@ class _LivingAvatarCircleState extends State<LivingAvatarCircle>
             ),
           );
         },
-        child: Image.asset(
-          c.avatarAsset,
-          fit: BoxFit.cover,
-          alignment: Alignment.topCenter,
-        ),
+        child: _buildAvatarImage(c, Alignment.topCenter),
       ),
     );
   }

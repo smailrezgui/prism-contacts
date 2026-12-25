@@ -4,7 +4,7 @@ class ActionLauncher {
   ActionLauncher._();
 
   static Future<bool> launchCall(String phone) async {
-    final sanitized = phone.replaceAll(RegExp(r'[^0-9+#*]'), '');
+    final sanitized = phone.replaceAll(RegExp(r'[^0-9+]'), '');
     if (sanitized.isEmpty) return false;
     final uri = Uri(scheme: 'tel', path: sanitized);
     try {

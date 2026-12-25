@@ -2,10 +2,10 @@ import 'dart:ui';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import '../models/contact.dart';
+import '../services/action_launcher.dart';
 import '../services/contacts_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/add_contact_sheet.dart';
-import '../widgets/calling_overlay.dart';
 import '../widgets/grid_background.dart';
 import '../widgets/living_avatar.dart';
 import 'compare_contacts_screen.dart';
@@ -157,10 +157,17 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _quickCall(Contact contact) async {
-    await ContactsService.logCall(contact, 'Voice Call');
+    HapticFeedback.selectionClick();
+    await ContactsService.logCall(contact, 'Dialer');
     await _refreshRecentCalls();
-    if (!mounted) return;
-    await CallingOverlay.show(context, contact, modeLabel: 'Voice Call');
+    final launched = await ActionLauncher.launchCall(contact.phone);
+    if (!launched && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not open dialer for ${contact.phone}'),
+        ),
+      );
+    }
   }
 
   Future<void> _openDetail(Contact contact) async {

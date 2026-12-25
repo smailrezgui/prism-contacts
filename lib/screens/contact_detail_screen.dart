@@ -5,11 +5,13 @@ import '../models/contact.dart';
 import '../services/action_launcher.dart';
 import '../services/contacts_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/ai_avatar_sheet.dart';
 import '../widgets/calling_overlay.dart';
 import '../widgets/edit_contact_sheet.dart';
 import '../widgets/grid_background.dart';
 import '../widgets/living_avatar.dart';
 import '../widgets/slide_to_call.dart';
+import 'chat_screen.dart';
 
 class ContactDetailScreen extends StatefulWidget {
   final Contact contact;
@@ -59,21 +61,19 @@ class _ContactDetailScreenState extends State<ContactDetailScreen> {
     );
   }
 
-  Future<void> _launchVoiceCall({bool openOverlay = true}) async {
-    await ContactsService.logCall(_contact, 'Voice Call');
+  Future<void> _launchVoiceCall() async {
+    HapticFeedback.selectionClick();
+    await ContactsService.logCall(_contact, 'Dialer');
     if (mounted) {
       _emitUpdate(_contact.copyWith(lastCall: 'Just now'));
     }
-    if (!mounted) return;
-    if (openOverlay) {
-      await CallingOverlay.show(context, _contact, modeLabel: 'Voice Call');
-    } else {
-      final ok = await ActionLauncher.launchCall(_contact.phone);
-      if (!ok && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not dial ${_contact.phone}')),
-        );
-      }
+    final ok = await ActionLauncher.launchCall(_contact.phone);
+    if (!ok && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not open dialer for ${_contact.phone}'),
+        ),
+      );
     }
   }
 
@@ -85,13 +85,11 @@ class _ContactDetailScreenState extends State<ContactDetailScreen> {
     }
   }
 
-  Future<void> _launchSms() async {
-    final ok = await ActionLauncher.launchSms(_contact.phone);
-    if (!ok && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Messaging ${_contact.name}...')),
-      );
-    }
+  void _openChat() {
+    HapticFeedback.lightImpact();
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => ChatScreen(contact: _contact)),
+    );
   }
 
   Future<void> _launchEmail() async {
@@ -101,6 +99,20 @@ class _ContactDetailScreenState extends State<ContactDetailScreen> {
         SnackBar(content: Text(_contact.email)),
       );
     }
+  }
+
+  void _openAiAvatarSheet() {
+    HapticFeedback.selectionClick();
+    AiAvatarSheet.show(
+      context,
+      contact: _contact,
+      onAvatarChanged: (newPath) {
+        final updated = newPath == null
+            ? _contact.copyWith(clearCustomAvatarPath: true)
+            : _contact.copyWith(customAvatarPath: newPath);
+        _emitUpdate(updated);
+      },
+    );
   }
 
   Future<void> _openAvatarPicker() async {
@@ -344,13 +356,19 @@ class _ContactDetailScreenState extends State<ContactDetailScreen> {
                               ),
                             ),
 
-                            // Top-right favorite + Edit/Delete menu
+                            // Top-right AI generate + favorite + Edit/Delete menu
                             Positioned(
                               top: 14,
                               right: 14,
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
+                                  _CircleGlassButton(
+                                    icon: Icons.auto_awesome_rounded,
+                                    iconColor: AppTheme.accentCyan,
+                                    onTap: _openAiAvatarSheet,
+                                  ),
+                                  const SizedBox(width: 8),
                                   _CircleGlassButton(
                                     icon: c.isFavorite
                                         ? Icons.bookmark_rounded
@@ -394,6 +412,8 @@ class _ContactDetailScreenState extends State<ContactDetailScreen> {
                                           onSelected: (value) {
                                             if (value == 'edit') {
                                               _openEditSheet();
+                                            } else if (value == 'ai_avatar') {
+                                              _openAiAvatarSheet();
                                             } else if (value == 'avatar') {
                                               _openAvatarPicker();
                                             } else if (value == 'delete') {
@@ -422,17 +442,37 @@ class _ContactDetailScreenState extends State<ContactDetailScreen> {
                                               ),
                                             ),
                                             PopupMenuItem(
-                                              value: 'avatar',
+                                              value: 'ai_avatar',
                                               child: Row(
                                                 children: [
                                                   Icon(
                                                     Icons.auto_awesome_rounded,
+                                                    color: AppTheme.accentPink,
+                                                    size: 18,
+                                                  ),
+                                                  SizedBox(width: 10),
+                                                  Text(
+                                                    'Generate AI avatar',
+                                                    style: TextStyle(
+                                                      color:
+                                                          AppTheme.textPrimary,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                            PopupMenuItem(
+                                              value: 'avatar',
+                                              child: Row(
+                                                children: [
+                                                  Icon(
+                                                    Icons.style_rounded,
                                                     color: AppTheme.accentCyan,
                                                     size: 18,
                                                   ),
                                                   SizedBox(width: 10),
                                                   Text(
-                                                    'Change 3D avatar',
+                                                    'Preset 3D avatars',
                                                     style: TextStyle(
                                                       color:
                                                           AppTheme.textPrimary,
@@ -576,8 +616,7 @@ class _ContactDetailScreenState extends State<ContactDetailScreen> {
                               ),
                               const SizedBox(width: 10),
                               GestureDetector(
-                                onTap: () =>
-                                    _launchVoiceCall(openOverlay: false),
+                                onTap: _launchVoiceCall,
                                 child: Container(
                                   padding: const EdgeInsets.all(6),
                                   decoration: BoxDecoration(
@@ -747,14 +786,14 @@ class _ContactDetailScreenState extends State<ContactDetailScreen> {
                       ),
                       const SizedBox(height: 12),
 
-                      // Quick action row (real SMS / Video Overlay / real Email)
+                      // Quick action row (in-app Chat / Video Overlay / real Email)
                       Row(
                         children: [
                           Expanded(
                             child: _QuickActionChip(
                               icon: Icons.chat_bubble_rounded,
                               label: 'Message',
-                              onTap: _launchSms,
+                              onTap: _openChat,
                             ),
                           ),
                           const SizedBox(width: 10),
@@ -785,7 +824,7 @@ class _ContactDetailScreenState extends State<ContactDetailScreen> {
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
                 child: SlideToCall(
                   label: 'Slide Call',
-                  onSlideComplete: () => _launchVoiceCall(openOverlay: true),
+                  onSlideComplete: _launchVoiceCall,
                 ),
               ),
             ],

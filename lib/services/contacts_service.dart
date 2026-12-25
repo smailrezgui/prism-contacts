@@ -5,6 +5,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/contact.dart';
+import 'ai_avatar_service.dart';
 
 class RecentCallEntry {
   final String contactId;
@@ -113,6 +114,7 @@ class ContactsService {
     required Map<String, int> presetOverrides,
     required Map<String, String> notesMap,
     required Map<String, String> lastCalls,
+    required Map<String, String> customAvatarPaths,
   }) {
     var updated = contact;
     if (favorites.containsKey(contact.id)) {
@@ -135,6 +137,11 @@ class ContactsService {
     }
     if (lastCalls.containsKey(contact.id)) {
       updated = updated.copyWith(lastCall: lastCalls[contact.id]);
+    }
+    if (customAvatarPaths.containsKey(contact.id)) {
+      updated = updated.copyWith(
+        customAvatarPath: customAvatarPaths[contact.id],
+      );
     }
     return updated;
   }
@@ -184,6 +191,8 @@ class ContactsService {
       final presetOverrides = await _loadAvatarPresetsMap();
       final notesMap = await _loadNotesMap();
       final lastCalls = await _loadLastCallLabels();
+      final customAvatarPaths =
+          await AiAvatarService.getAllCustomAvatarPaths();
 
       final result = <Contact>[];
       for (var i = 0; i < deviceContacts.length; i++) {
@@ -246,6 +255,7 @@ class ContactsService {
             presetOverrides: presetOverrides,
             notesMap: notesMap,
             lastCalls: lastCalls,
+            customAvatarPaths: customAvatarPaths,
           ),
         );
       }
@@ -266,6 +276,8 @@ class ContactsService {
     final presetOverrides = await _loadAvatarPresetsMap();
     final notesMap = await _loadNotesMap();
     final lastCalls = await _loadLastCallLabels();
+    final customAvatarPaths =
+        await AiAvatarService.getAllCustomAvatarPaths();
 
     return initialContacts.asMap().entries.map((entry) {
       final idx = entry.key;
@@ -276,6 +288,7 @@ class ContactsService {
         presetOverrides: presetOverrides,
         notesMap: notesMap,
         lastCalls: lastCalls,
+        customAvatarPaths: customAvatarPaths,
       );
     }).toList();
   }
