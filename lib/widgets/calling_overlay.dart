@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 import '../models/contact.dart';
+import '../services/action_launcher.dart';
 import '../theme/app_theme.dart';
 import 'living_avatar.dart';
 
@@ -166,7 +167,52 @@ class _CallingOverlayState extends State<CallingOverlay>
                     letterSpacing: 0.6,
                   ),
                 ),
-                const SizedBox(height: 32),
+                const SizedBox(height: 14),
+                GestureDetector(
+                  onTap: () async {
+                    final launched = await ActionLauncher.launchCall(c.phone);
+                    if (!launched && context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text('Could not open dialer for ${c.phone}'),
+                        ),
+                      );
+                    }
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 18,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppTheme.cardDark.withValues(alpha: 0.85),
+                      borderRadius: BorderRadius.circular(24),
+                      border: Border.all(
+                        color: AppTheme.accentMint.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.phone_forwarded_rounded,
+                          color: AppTheme.accentMint,
+                          size: 16,
+                        ),
+                        SizedBox(width: 8),
+                        Text(
+                          'Open Phone Dialer',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 28),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                   children: [

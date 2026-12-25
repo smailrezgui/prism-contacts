@@ -1,4 +1,67 @@
+import 'dart:typed_data';
+
 import 'package:material_ui/material_ui.dart';
+
+class AvatarPreset {
+  final String label;
+  final String avatarAsset;
+  final List<Color> gradientColors;
+  final double motionSpeed;
+  final double bobAmplitude;
+
+  const AvatarPreset({
+    required this.label,
+    required this.avatarAsset,
+    required this.gradientColors,
+    required this.motionSpeed,
+    required this.bobAmplitude,
+  });
+}
+
+const List<AvatarPreset> avatarPresets = [
+  AvatarPreset(
+    label: 'Solar Puffer',
+    avatarAsset: 'assets/avatars/yellow_puffer.jpg',
+    gradientColors: [Color(0xFFD9F99D), Color(0xFFFACC15), Color(0xFF2DD4BF)],
+    motionSpeed: 1.0,
+    bobAmplitude: 7.0,
+  ),
+  AvatarPreset(
+    label: 'Alpine Pastel',
+    avatarAsset: 'assets/avatars/ski_pastel.jpg',
+    gradientColors: [Color(0xFFF472B6), Color(0xFFFB923C), Color(0xFF38BDF8)],
+    motionSpeed: 1.15,
+    bobAmplitude: 6.5,
+  ),
+  AvatarPreset(
+    label: 'Cyber Goggles',
+    avatarAsset: 'assets/avatars/cyber_goggles.jpg',
+    gradientColors: [Color(0xFFC084FC), Color(0xFFF472B6), Color(0xFF67E8F9)],
+    motionSpeed: 0.92,
+    bobAmplitude: 8.0,
+  ),
+  AvatarPreset(
+    label: 'Spatial Smile',
+    avatarAsset: 'assets/avatars/vr_smile.jpg',
+    gradientColors: [Color(0xFFFDBA74), Color(0xFF6EE7B7), Color(0xFF2DD4BF)],
+    motionSpeed: 1.08,
+    bobAmplitude: 6.0,
+  ),
+  AvatarPreset(
+    label: 'Neon Cat',
+    avatarAsset: 'assets/avatars/neon_cat.jpg',
+    gradientColors: [Color(0xFF7C3AED), Color(0xFFEC4899), Color(0xFF38BDF8)],
+    motionSpeed: 1.22,
+    bobAmplitude: 7.5,
+  ),
+  AvatarPreset(
+    label: 'Astro Mint',
+    avatarAsset: 'assets/avatars/astro_mint.jpg',
+    gradientColors: [Color(0xFF5EEAD4), Color(0xFF38BDF8), Color(0xFFC4B5FD)],
+    motionSpeed: 0.96,
+    bobAmplitude: 6.8,
+  ),
+];
 
 class Contact {
   final String id;
@@ -19,6 +82,10 @@ class Contact {
   final double bobAmplitude;
   final double phaseOffset;
   final bool isFavorite;
+  final bool isDeviceContact;
+  final Uint8List? photoBytes;
+  final int avatarPresetIndex;
+  final String? notes;
 
   const Contact({
     required this.id,
@@ -39,28 +106,55 @@ class Contact {
     required this.bobAmplitude,
     required this.phaseOffset,
     this.isFavorite = false,
+    this.isDeviceContact = false,
+    this.photoBytes,
+    this.avatarPresetIndex = 0,
+    this.notes,
   });
 
-  Contact copyWith({bool? isFavorite}) {
+  Contact copyWith({
+    String? name,
+    String? handle,
+    String? phone,
+    String? email,
+    String? role,
+    String? category,
+    String? avatarAsset,
+    String? status,
+    String? notes,
+    String? bio,
+    List<Color>? gradientColors,
+    int? avatarPresetIndex,
+    bool? isFavorite,
+    String? lastCall,
+    double? motionSpeed,
+    double? bobAmplitude,
+    bool? isDeviceContact,
+    Uint8List? photoBytes,
+  }) {
     return Contact(
       id: id,
-      name: name,
-      handle: handle,
-      phone: phone,
-      email: email,
-      role: role,
-      category: category,
-      avatarAsset: avatarAsset,
-      status: status,
-      lastCall: lastCall,
+      name: name ?? this.name,
+      handle: handle ?? this.handle,
+      phone: phone ?? this.phone,
+      email: email ?? this.email,
+      role: role ?? this.role,
+      category: category ?? this.category,
+      avatarAsset: avatarAsset ?? this.avatarAsset,
+      status: status ?? this.status,
+      lastCall: lastCall ?? this.lastCall,
       timezone: timezone,
       utcOffsetHours: utcOffsetHours,
-      bio: bio,
-      gradientColors: gradientColors,
-      motionSpeed: motionSpeed,
-      bobAmplitude: bobAmplitude,
+      bio: bio ?? this.bio,
+      gradientColors: gradientColors ?? this.gradientColors,
+      motionSpeed: motionSpeed ?? this.motionSpeed,
+      bobAmplitude: bobAmplitude ?? this.bobAmplitude,
       phaseOffset: phaseOffset,
       isFavorite: isFavorite ?? this.isFavorite,
+      isDeviceContact: isDeviceContact ?? this.isDeviceContact,
+      photoBytes: photoBytes ?? this.photoBytes,
+      avatarPresetIndex: avatarPresetIndex ?? this.avatarPresetIndex,
+      notes: notes ?? this.notes,
     );
   }
 

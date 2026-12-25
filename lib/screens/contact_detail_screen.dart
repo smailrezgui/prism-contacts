@@ -2,8 +2,11 @@ import 'dart:ui';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import '../models/contact.dart';
+import '../services/action_launcher.dart';
+import '../services/contacts_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/calling_overlay.dart';
+import '../widgets/edit_contact_sheet.dart';
 import '../widgets/grid_background.dart';
 import '../widgets/living_avatar.dart';
 import '../widgets/slide_to_call.dart';
@@ -11,11 +14,15 @@ import '../widgets/slide_to_call.dart';
 class ContactDetailScreen extends StatefulWidget {
   final Contact contact;
   final ValueChanged<Contact> onToggleFavorite;
+  final ValueChanged<Contact>? onUpdateContact;
+  final ValueChanged<String>? onDeleteContact;
 
   const ContactDetailScreen({
     super.key,
     required this.contact,
     required this.onToggleFavorite,
+    this.onUpdateContact,
+    this.onDeleteContact,
   });
 
   @override
@@ -32,12 +39,17 @@ class _ContactDetailScreenState extends State<ContactDetailScreen> {
     _contact = widget.contact;
   }
 
-  void _toggleFav() {
-    setState(() {
-      _contact = _contact.copyWith(isFavorite: !_contact.isFavorite);
-    });
-    widget.onToggleFavorite(_contact);
+  void _emitUpdate(Contact updated) {
+    setState(() => _contact = updated);
+    widget.onToggleFavorite(updated);
+    widget.onUpdateContact?.call(updated);
+  }
+
+  Future<void> _toggleFav() async {
+    final nextFav = !_contact.isFavorite;
     HapticFeedback.selectionClick();
+    _emitUpdate(_contact.copyWith(isFavorite: nextFav));
+    await ContactsService.toggleFavorite(_contact.id, nextFav);
   }
 
   void _copyPhone() {
@@ -47,9 +59,237 @@ class _ContactDetailScreenState extends State<ContactDetailScreen> {
     );
   }
 
+  Future<void> _launchVoiceCall({bool openOverlay = true}) async {
+    await ContactsService.logCall(_contact, 'Voice Call');
+    if (mounted) {
+      _emitUpdate(_contact.copyWith(lastCall: 'Just now'));
+    }
+    if (!mounted) return;
+    if (openOverlay) {
+      await CallingOverlay.show(context, _contact, modeLabel: 'Voice Call');
+    } else {
+      final ok = await ActionLauncher.launchCall(_contact.phone);
+      if (!ok && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not dial ${_contact.phone}')),
+        );
+      }
+    }
+  }
+
+  Future<void> _launchVideoCall() async {
+    await ContactsService.logCall(_contact, 'Video Call');
+    if (mounted) {
+      _emitUpdate(_contact.copyWith(lastCall: 'Just now'));
+      await CallingOverlay.show(context, _contact, modeLabel: 'Video Call');
+    }
+  }
+
+  Future<void> _launchSms() async {
+    final ok = await ActionLauncher.launchSms(_contact.phone);
+    if (!ok && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Messaging ${_contact.name}...')),
+      );
+    }
+  }
+
+  Future<void> _launchEmail() async {
+    final ok = await ActionLauncher.launchEmail(_contact.email);
+    if (!ok && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(_contact.email)),
+      );
+    }
+  }
+
+  Future<void> _openAvatarPicker() async {
+    HapticFeedback.selectionClick();
+    final selectedIndex = await showModalBottomSheet<int>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Container(
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
+        decoration: const BoxDecoration(
+          color: AppTheme.bgSurface,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+          border: Border(
+            top: BorderSide(color: AppTheme.cardBorder, width: 1.2),
+          ),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 42,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: Colors.white24,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            const Text(
+              'Choose Living 3D Avatar',
+              style: TextStyle(
+                color: AppTheme.textPrimary,
+                fontSize: 19,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Saved automatically for this contact',
+              style: TextStyle(color: AppTheme.textSecondary, fontSize: 13),
+            ),
+            const SizedBox(height: 18),
+            GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 3,
+                crossAxisSpacing: 12,
+                mainAxisSpacing: 14,
+                childAspectRatio: 0.92,
+              ),
+              itemCount: avatarPresets.length,
+              itemBuilder: (_, idx) {
+                final preset = avatarPresets[idx];
+                final preview = _contact.copyWith(
+                  avatarAsset: preset.avatarAsset,
+                  gradientColors: preset.gradientColors,
+                  motionSpeed: preset.motionSpeed,
+                  bobAmplitude: preset.bobAmplitude,
+                  avatarPresetIndex: idx,
+                );
+                final isActive = _contact.avatarPresetIndex == idx ||
+                    _contact.avatarAsset == preset.avatarAsset;
+                return GestureDetector(
+                  onTap: () => Navigator.of(ctx).pop(idx),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      LivingAvatarCircle(
+                        contact: preview,
+                        size: 68,
+                        isSelected: isActive,
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        preset.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: isActive
+                              ? AppTheme.textPrimary
+                              : AppTheme.textSecondary,
+                          fontSize: 12,
+                          fontWeight:
+                              isActive ? FontWeight.w700 : FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (selectedIndex == null || !mounted) return;
+    final preset = avatarPresets[selectedIndex];
+    final updated = _contact.copyWith(
+      avatarAsset: preset.avatarAsset,
+      gradientColors: preset.gradientColors,
+      motionSpeed: preset.motionSpeed,
+      bobAmplitude: preset.bobAmplitude,
+      avatarPresetIndex: selectedIndex,
+    );
+    _emitUpdate(updated);
+    await ContactsService.setAvatarPreset(_contact.id, selectedIndex);
+  }
+
+  void _openEditSheet() {
+    EditContactSheet.show(
+      context,
+      contact: _contact,
+      onSave: (updated) async {
+        final notesChanged = updated.notes != _contact.notes;
+        final presetChanged =
+            updated.avatarPresetIndex != _contact.avatarPresetIndex;
+        _emitUpdate(updated);
+        if (notesChanged) {
+          await ContactsService.setContactNote(
+            updated.id,
+            updated.notes ?? '',
+          );
+        }
+        if (presetChanged) {
+          await ContactsService.setAvatarPreset(
+            updated.id,
+            updated.avatarPresetIndex,
+          );
+        }
+      },
+    );
+  }
+
+  Future<void> _confirmDelete() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppTheme.bgSurface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(22),
+          side: const BorderSide(color: AppTheme.cardBorder),
+        ),
+        title: const Text(
+          'Delete Contact?',
+          style: TextStyle(color: AppTheme.textPrimary),
+        ),
+        content: Text(
+          _contact.isDeviceContact
+              ? 'Remove ${_contact.name} from Prism Contacts and your device address book?'
+              : 'Remove ${_contact.name} from your Prism Contacts circle?',
+          style: const TextStyle(color: AppTheme.textSecondary),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text(
+              'Cancel',
+              style: TextStyle(color: AppTheme.textSecondary),
+            ),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text(
+              'Delete',
+              style: TextStyle(color: Color(0xFFEF4444)),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+    if (_contact.isDeviceContact) {
+      await ContactsService.deleteDeviceContact(_contact.id);
+    }
+    widget.onDeleteContact?.call(_contact.id);
+    if (mounted) Navigator.of(context).pop();
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = _contact;
+    final hasNotes = c.notes != null && c.notes!.trim().isNotEmpty;
+
     return Scaffold(
       body: GridBackground(
         child: SafeArea(
@@ -104,60 +344,181 @@ class _ContactDetailScreenState extends State<ContactDetailScreen> {
                               ),
                             ),
 
-                            // Top-right favorite button
+                            // Top-right favorite + Edit/Delete menu
                             Positioned(
                               top: 14,
                               right: 14,
-                              child: _CircleGlassButton(
-                                icon: c.isFavorite
-                                    ? Icons.bookmark_rounded
-                                    : Icons.bookmark_border_rounded,
-                                iconColor: c.isFavorite
-                                    ? const Color(0xFFFDE047)
-                                    : Colors.white,
-                                onTap: _toggleFav,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  _CircleGlassButton(
+                                    icon: c.isFavorite
+                                        ? Icons.bookmark_rounded
+                                        : Icons.bookmark_border_rounded,
+                                    iconColor: c.isFavorite
+                                        ? const Color(0xFFFDE047)
+                                        : Colors.white,
+                                    onTap: _toggleFav,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  ClipOval(
+                                    child: BackdropFilter(
+                                      filter: ImageFilter.blur(
+                                          sigmaX: 10, sigmaY: 10),
+                                      child: Container(
+                                        width: 44,
+                                        height: 44,
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: Colors.black
+                                              .withValues(alpha: 0.36),
+                                          border: Border.all(
+                                            color: Colors.white
+                                                .withValues(alpha: 0.24),
+                                          ),
+                                        ),
+                                        child: PopupMenuButton<String>(
+                                          icon: const Icon(
+                                            Icons.more_horiz_rounded,
+                                            color: Colors.white,
+                                            size: 21,
+                                          ),
+                                          color: AppTheme.bgSurface,
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius:
+                                                BorderRadius.circular(16),
+                                            side: const BorderSide(
+                                              color: AppTheme.cardBorder,
+                                            ),
+                                          ),
+                                          onSelected: (value) {
+                                            if (value == 'edit') {
+                                              _openEditSheet();
+                                            } else if (value == 'avatar') {
+                                              _openAvatarPicker();
+                                            } else if (value == 'delete') {
+                                              _confirmDelete();
+                                            }
+                                          },
+                                          itemBuilder: (_) => const [
+                                            PopupMenuItem(
+                                              value: 'edit',
+                                              child: Row(
+                                                children: [
+                                                  Icon(
+                                                    Icons.edit_rounded,
+                                                    color: AppTheme.textPrimary,
+                                                    size: 18,
+                                                  ),
+                                                  SizedBox(width: 10),
+                                                  Text(
+                                                    'Edit contact',
+                                                    style: TextStyle(
+                                                      color:
+                                                          AppTheme.textPrimary,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                            PopupMenuItem(
+                                              value: 'avatar',
+                                              child: Row(
+                                                children: [
+                                                  Icon(
+                                                    Icons.auto_awesome_rounded,
+                                                    color: AppTheme.accentCyan,
+                                                    size: 18,
+                                                  ),
+                                                  SizedBox(width: 10),
+                                                  Text(
+                                                    'Change 3D avatar',
+                                                    style: TextStyle(
+                                                      color:
+                                                          AppTheme.textPrimary,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                            PopupMenuItem(
+                                              value: 'delete',
+                                              child: Row(
+                                                children: [
+                                                  Icon(
+                                                    Icons
+                                                        .delete_outline_rounded,
+                                                    color: Color(0xFFEF4444),
+                                                    size: 18,
+                                                  ),
+                                                  SizedBox(width: 10),
+                                                  Text(
+                                                    'Delete contact',
+                                                    style: TextStyle(
+                                                      color: Color(0xFFEF4444),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
 
-                            // Bottom-left handle pill (matching @NFTNinja)
+                            // Bottom-left handle pill (tappable to change living 3D avatar)
                             Positioned(
                               bottom: 14,
                               left: 14,
-                              child: ClipRRect(
-                                borderRadius: BorderRadius.circular(24),
-                                child: BackdropFilter(
-                                  filter:
-                                      ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-                                  child: Container(
-                                    padding: const EdgeInsets.fromLTRB(
-                                        6, 5, 14, 5),
-                                    decoration: BoxDecoration(
-                                      color:
-                                          Colors.black.withValues(alpha: 0.38),
-                                      borderRadius: BorderRadius.circular(24),
-                                      border: Border.all(
-                                        color: Colors.white
-                                            .withValues(alpha: 0.25),
+                              child: GestureDetector(
+                                onTap: _openAvatarPicker,
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(24),
+                                  child: BackdropFilter(
+                                    filter: ImageFilter.blur(
+                                        sigmaX: 12, sigmaY: 12),
+                                    child: Container(
+                                      padding: const EdgeInsets.fromLTRB(
+                                          6, 5, 12, 5),
+                                      decoration: BoxDecoration(
+                                        color: Colors.black
+                                            .withValues(alpha: 0.42),
+                                        borderRadius: BorderRadius.circular(24),
+                                        border: Border.all(
+                                          color: Colors.white
+                                              .withValues(alpha: 0.25),
+                                        ),
                                       ),
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        LivingAvatarCircle(
-                                          contact: c,
-                                          size: 28,
-                                          isSelected: false,
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Text(
-                                          c.handle,
-                                          style: const TextStyle(
-                                            color: Colors.white,
-                                            fontSize: 13,
-                                            fontWeight: FontWeight.w600,
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          LivingAvatarCircle(
+                                            contact: c,
+                                            size: 28,
+                                            isSelected: false,
                                           ),
-                                        ),
-                                      ],
+                                          const SizedBox(width: 8),
+                                          Text(
+                                            c.handle,
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Icon(
+                                            Icons.auto_awesome_rounded,
+                                            color: Colors.white
+                                                .withValues(alpha: 0.8),
+                                            size: 13,
+                                          ),
+                                        ],
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -168,13 +529,13 @@ class _ContactDetailScreenState extends State<ContactDetailScreen> {
                       ),
                       const SizedBox(height: 14),
 
-                      // Phone strip (matching "Current Bid   4.2 ETH")
+                      // Phone strip (tap to copy, trailing dial icon for direct tel: launch)
                       GestureDetector(
                         onTap: _copyPhone,
                         child: Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 18,
-                            vertical: 15,
+                            vertical: 14,
                           ),
                           decoration: BoxDecoration(
                             color: AppTheme.cardDark.withValues(alpha: 0.9),
@@ -207,11 +568,29 @@ class _ContactDetailScreenState extends State<ContactDetailScreen> {
                                   letterSpacing: 0.3,
                                 ),
                               ),
-                              const SizedBox(width: 6),
+                              const SizedBox(width: 8),
                               const Icon(
                                 Icons.copy_rounded,
                                 color: AppTheme.textMuted,
                                 size: 14,
+                              ),
+                              const SizedBox(width: 10),
+                              GestureDetector(
+                                onTap: () =>
+                                    _launchVoiceCall(openOverlay: false),
+                                child: Container(
+                                  padding: const EdgeInsets.all(6),
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: AppTheme.accentMint
+                                        .withValues(alpha: 0.16),
+                                  ),
+                                  child: const Icon(
+                                    Icons.call_made_rounded,
+                                    color: AppTheme.accentMint,
+                                    size: 14,
+                                  ),
+                                ),
                               ),
                             ],
                           ),
@@ -219,7 +598,7 @@ class _ContactDetailScreenState extends State<ContactDetailScreen> {
                       ),
                       const SizedBox(height: 12),
 
-                      // Split info card (matching Name | End in + description)
+                      // Split info card (Name | Status + description + notes)
                       Container(
                         padding: const EdgeInsets.all(18),
                         decoration: BoxDecoration(
@@ -313,7 +692,42 @@ class _ContactDetailScreenState extends State<ContactDetailScreen> {
                                 height: 1.45,
                               ),
                             ),
-                            const SizedBox(height: 4),
+                            if (hasNotes) ...[
+                              const SizedBox(height: 10),
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.05),
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                    color: Colors.white.withValues(alpha: 0.08),
+                                  ),
+                                ),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Icon(
+                                      Icons.sticky_note_2_outlined,
+                                      color: AppTheme.accentCyan,
+                                      size: 15,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        c.notes!.trim(),
+                                        style: const TextStyle(
+                                          color: AppTheme.textPrimary,
+                                          fontSize: 12.5,
+                                          height: 1.35,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                            const SizedBox(height: 6),
                             GestureDetector(
                               onTap: () =>
                                   setState(() => _expandedBio = !_expandedBio),
@@ -333,16 +747,14 @@ class _ContactDetailScreenState extends State<ContactDetailScreen> {
                       ),
                       const SizedBox(height: 12),
 
-                      // Quick action row
+                      // Quick action row (real SMS / Video Overlay / real Email)
                       Row(
                         children: [
                           Expanded(
                             child: _QuickActionChip(
                               icon: Icons.chat_bubble_rounded,
                               label: 'Message',
-                              onTap: () => ScaffoldMessenger.of(context)
-                                  .showSnackBar(SnackBar(
-                                      content: Text('Messaging ${c.name}...'))),
+                              onTap: _launchSms,
                             ),
                           ),
                           const SizedBox(width: 10),
@@ -350,11 +762,7 @@ class _ContactDetailScreenState extends State<ContactDetailScreen> {
                             child: _QuickActionChip(
                               icon: Icons.videocam_rounded,
                               label: 'Video',
-                              onTap: () => CallingOverlay.show(
-                                context,
-                                c,
-                                modeLabel: 'Video Call',
-                              ),
+                              onTap: _launchVideoCall,
                             ),
                           ),
                           const SizedBox(width: 10),
@@ -362,9 +770,7 @@ class _ContactDetailScreenState extends State<ContactDetailScreen> {
                             child: _QuickActionChip(
                               icon: Icons.mail_rounded,
                               label: 'Email',
-                              onTap: () => ScaffoldMessenger.of(context)
-                                  .showSnackBar(
-                                      SnackBar(content: Text(c.email))),
+                              onTap: _launchEmail,
                             ),
                           ),
                         ],
@@ -379,7 +785,7 @@ class _ContactDetailScreenState extends State<ContactDetailScreen> {
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
                 child: SlideToCall(
                   label: 'Slide Call',
-                  onSlideComplete: () => CallingOverlay.show(context, c),
+                  onSlideComplete: () => _launchVoiceCall(openOverlay: true),
                 ),
               ),
             ],

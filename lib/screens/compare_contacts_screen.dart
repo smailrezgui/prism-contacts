@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import '../models/contact.dart';
+import '../services/contacts_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/calling_overlay.dart';
 import '../widgets/grid_background.dart';
@@ -315,11 +316,16 @@ class _CompareContactsScreenState extends State<CompareContactsScreen>
                           ),
                         ),
                         GestureDetector(
-                          onTap: () => CallingOverlay.show(
-                            context,
-                            _rightContact!,
-                            modeLabel: 'Group Call',
-                          ),
+                          onTap: () {
+                            final right = _rightContact;
+                            if (right == null) return;
+                            ContactsService.logCall(right, 'Group Call');
+                            CallingOverlay.show(
+                              context,
+                              right,
+                              modeLabel: 'Group Call',
+                            );
+                          },
                           child: Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 14,

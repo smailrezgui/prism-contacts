@@ -2,6 +2,7 @@ import 'dart:ui';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import '../models/contact.dart';
+import '../services/contacts_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/add_contact_sheet.dart';
 import '../widgets/calling_overlay.dart';
@@ -18,26 +19,122 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  final List<Contact> _contacts = List.of(initialContacts);
+  List<Contact> _contacts = List.of(initialContacts);
+  List<RecentCallEntry> _recentCalls = const [];
   String _selectedCategory = 'Favorites';
   int _navIndex = 0;
 
+  bool _hasDevicePermission = false;
+  bool _syncBannerDismissed = false;
+  bool _isSyncing = false;
+  bool _showSearch = false;
+  String _searchQuery = '';
+  final _searchCtrl = TextEditingController();
+
   static const _categories = ['All', 'Favorites', 'Work', 'Family', 'Friends'];
 
+  @override
+  void initState() {
+    super.initState();
+    _loadInitialData();
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadInitialData() async {
+    final hasPerm = await ContactsService.hasPermission();
+    final merged = await ContactsService.loadMergedContacts();
+    final recents = await ContactsService.getRecentCalls();
+    if (!mounted) return;
+    setState(() {
+      _hasDevicePermission = hasPerm;
+      if (merged.isNotEmpty) {
+        _contacts = merged;
+      }
+      _recentCalls = recents;
+    });
+  }
+
+  Future<void> _refreshContacts() async {
+    final hasPerm = await ContactsService.hasPermission();
+    final merged = await ContactsService.loadMergedContacts();
+    final recents = await ContactsService.getRecentCalls();
+    if (!mounted) return;
+    setState(() {
+      _hasDevicePermission = hasPerm;
+      if (merged.isNotEmpty) {
+        _contacts = merged;
+      }
+      _recentCalls = recents;
+    });
+  }
+
+  Future<void> _refreshRecentCalls() async {
+    final recents = await ContactsService.getRecentCalls();
+    if (!mounted) return;
+    setState(() => _recentCalls = recents);
+  }
+
+  Future<void> _requestSyncContacts() async {
+    if (_isSyncing) return;
+    setState(() => _isSyncing = true);
+    HapticFeedback.selectionClick();
+    final granted = await ContactsService.requestPermission();
+    final merged = await ContactsService.loadMergedContacts();
+    final recents = await ContactsService.getRecentCalls();
+    if (!mounted) return;
+    setState(() {
+      _isSyncing = false;
+      _hasDevicePermission = granted;
+      if (merged.isNotEmpty) {
+        _contacts = merged;
+      }
+      _recentCalls = recents;
+      if (granted) {
+        _syncBannerDismissed = true;
+      }
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          granted
+              ? 'Synced ${_contacts.length} contacts'
+              : 'Contacts permission not granted — showing starter circle',
+        ),
+      ),
+    );
+  }
+
   List<Contact> get _visibleContacts {
+    Iterable<Contact> base;
     if (_navIndex == 1) {
-      return _contacts.where((c) => c.isFavorite).toList();
+      base = _contacts.where((c) => c.isFavorite);
+    } else {
+      switch (_selectedCategory) {
+        case 'Favorites':
+          base = _contacts.where((c) => c.isFavorite);
+        case 'Work':
+        case 'Family':
+        case 'Friends':
+          base = _contacts.where((c) => c.category == _selectedCategory);
+        default:
+          base = _contacts;
+      }
     }
-    switch (_selectedCategory) {
-      case 'Favorites':
-        return _contacts.where((c) => c.isFavorite).toList();
-      case 'Work':
-      case 'Family':
-      case 'Friends':
-        return _contacts.where((c) => c.category == _selectedCategory).toList();
-      default:
-        return _contacts;
-    }
+
+    final q = _searchQuery.trim().toLowerCase();
+    if (q.isEmpty) return base.toList();
+    return base.where((c) {
+      return c.name.toLowerCase().contains(q) ||
+          c.phone.toLowerCase().contains(q) ||
+          c.handle.toLowerCase().contains(q) ||
+          c.role.toLowerCase().contains(q);
+    }).toList();
   }
 
   int get _onlineCount =>
@@ -50,14 +147,32 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
-  void _openDetail(Contact contact) {
+  void _deleteContact(String id) {
+    setState(() {
+      _contacts.removeWhere((c) => c.id == id);
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Contact removed')),
+    );
+  }
+
+  Future<void> _quickCall(Contact contact) async {
+    await ContactsService.logCall(contact, 'Voice Call');
+    await _refreshRecentCalls();
+    if (!mounted) return;
+    await CallingOverlay.show(context, contact, modeLabel: 'Voice Call');
+  }
+
+  Future<void> _openDetail(Contact contact) async {
     HapticFeedback.lightImpact();
-    Navigator.of(context).push(
+    await Navigator.of(context).push(
       PageRouteBuilder(
         transitionDuration: const Duration(milliseconds: 340),
         pageBuilder: (_, _, _) => ContactDetailScreen(
           contact: contact,
           onToggleFavorite: _updateContact,
+          onUpdateContact: _updateContact,
+          onDeleteContact: _deleteContact,
         ),
         transitionsBuilder: (_, anim, _, child) => FadeTransition(
           opacity: anim,
@@ -65,6 +180,7 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       ),
     );
+    await _refreshRecentCalls();
   }
 
   void _openAddContact() {
@@ -81,8 +197,21 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  void _toggleSearch() {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _showSearch = !_showSearch;
+      if (!_showSearch) {
+        _searchQuery = '';
+        _searchCtrl.clear();
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
+    final visible = _visibleContacts;
+
     return Scaffold(
       body: GridBackground(
         child: SafeArea(
@@ -95,18 +224,22 @@ class _HomeScreenState extends State<HomeScreen> {
                   showBackButton: false,
                 )
               else if (_navIndex == 3)
-                _ProfileTab(
+                _RecentsTab(
                   contacts: _contacts,
+                  recentCalls: _recentCalls,
                   onlineCount: _onlineCount,
+                  isSyncing: _isSyncing,
                   onAddContact: _openAddContact,
+                  onSyncContacts: _requestSyncContacts,
+                  onCallContact: _quickCall,
                 )
               else
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // Header matching "Unleash Your / NFT Journey" + right pill
+                    // Header with Search toggle + Add Contact badge
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
+                      padding: const EdgeInsets.fromLTRB(20, 14, 20, 12),
                       child: Row(
                         children: [
                           const Expanded(
@@ -132,6 +265,34 @@ class _HomeScreenState extends State<HomeScreen> {
                                   ),
                                 ),
                               ],
+                            ),
+                          ),
+                          // Search toggle button
+                          GestureDetector(
+                            onTap: _toggleSearch,
+                            child: Container(
+                              width: 42,
+                              height: 42,
+                              margin: const EdgeInsets.only(right: 8),
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: _showSearch
+                                    ? AppTheme.accentPink
+                                        .withValues(alpha: 0.25)
+                                    : AppTheme.cardDark.withValues(alpha: 0.9),
+                                border: Border.all(
+                                  color: _showSearch
+                                      ? AppTheme.accentPink
+                                      : AppTheme.cardBorder,
+                                ),
+                              ),
+                              child: Icon(
+                                _showSearch
+                                    ? Icons.close_rounded
+                                    : Icons.search_rounded,
+                                color: Colors.white,
+                                size: 19,
+                              ),
                             ),
                           ),
                           // Top-right white icon + count badge (taps to add!)
@@ -177,7 +338,180 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ),
 
-                    // Category filter pills (matching Recent / Trending / Art / Gaming)
+                    // Live search bar
+                    if (_showSearch)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                        child: TextField(
+                          controller: _searchCtrl,
+                          autofocus: true,
+                          onChanged: (v) => setState(() => _searchQuery = v),
+                          style: const TextStyle(
+                            color: AppTheme.textPrimary,
+                            fontSize: 14,
+                          ),
+                          decoration: InputDecoration(
+                            hintText: 'Search name, phone, handle, or role...',
+                            hintStyle: const TextStyle(
+                              color: AppTheme.textMuted,
+                              fontSize: 13.5,
+                            ),
+                            prefixIcon: const Icon(
+                              Icons.search_rounded,
+                              color: AppTheme.textMuted,
+                              size: 20,
+                            ),
+                            suffixIcon: _searchQuery.isNotEmpty
+                                ? GestureDetector(
+                                    onTap: () => setState(() {
+                                      _searchQuery = '';
+                                      _searchCtrl.clear();
+                                    }),
+                                    child: const Icon(
+                                      Icons.clear_rounded,
+                                      color: AppTheme.textMuted,
+                                      size: 18,
+                                    ),
+                                  )
+                                : null,
+                            filled: true,
+                            fillColor: AppTheme.cardDark.withValues(alpha: 0.92),
+                            contentPadding:
+                                const EdgeInsets.symmetric(vertical: 12),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(18),
+                              borderSide:
+                                  const BorderSide(color: AppTheme.cardBorder),
+                            ),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(18),
+                              borderSide:
+                                  const BorderSide(color: AppTheme.cardBorder),
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(18),
+                              borderSide:
+                                  const BorderSide(color: AppTheme.accentPink),
+                            ),
+                          ),
+                        ),
+                      ),
+
+                    // Compact dismissible "Sync Real Contacts" glass banner
+                    if (!_hasDevicePermission && !_syncBannerDismissed)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(18),
+                          child: BackdropFilter(
+                            filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+                            child: Container(
+                              padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+                              decoration: BoxDecoration(
+                                color: AppTheme.cardDark.withValues(alpha: 0.85),
+                                borderRadius: BorderRadius.circular(18),
+                                border: Border.all(
+                                  color: AppTheme.accentCyan
+                                      .withValues(alpha: 0.35),
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    width: 34,
+                                    height: 34,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      gradient: LinearGradient(
+                                        colors: [
+                                          AppTheme.accentCyan
+                                              .withValues(alpha: 0.25),
+                                          AppTheme.accentPink
+                                              .withValues(alpha: 0.25),
+                                        ],
+                                      ),
+                                    ),
+                                    child: const Icon(
+                                      Icons.sync_rounded,
+                                      color: AppTheme.accentCyan,
+                                      size: 18,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  const Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          'Sync Real Contacts',
+                                          style: TextStyle(
+                                            color: AppTheme.textPrimary,
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                        Text(
+                                          'Import your phone address book',
+                                          style: TextStyle(
+                                            color: AppTheme.textSecondary,
+                                            fontSize: 11,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  GestureDetector(
+                                    onTap: _requestSyncContacts,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                        vertical: 7,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        gradient: AppTheme.activePillGradient,
+                                        borderRadius: BorderRadius.circular(16),
+                                      ),
+                                      child: _isSyncing
+                                          ? const SizedBox(
+                                              width: 14,
+                                              height: 14,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                                color: Colors.white,
+                                              ),
+                                            )
+                                          : const Text(
+                                              'Sync',
+                                              style: TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                    ),
+                                  ),
+                                  IconButton(
+                                    onPressed: () => setState(
+                                      () => _syncBannerDismissed = true,
+                                    ),
+                                    icon: const Icon(
+                                      Icons.close_rounded,
+                                      color: AppTheme.textMuted,
+                                      size: 16,
+                                    ),
+                                    visualDensity: VisualDensity.compact,
+                                    padding: const EdgeInsets.all(4),
+                                    constraints: const BoxConstraints(),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+
+                    // Category filter pills
                     SizedBox(
                       height: 44,
                       child: ListView.separated(
@@ -246,27 +580,69 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                     const SizedBox(height: 16),
 
-                    // 2-Column Grid of Living Avatar Contact Cards
+                    // 2-Column Grid of Living Avatar Contact Cards with pull-to-refresh
                     Expanded(
-                      child: GridView.builder(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 108),
-                        gridDelegate:
-                            const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 2,
-                          crossAxisSpacing: 12,
-                          mainAxisSpacing: 12,
-                          childAspectRatio: 0.74,
-                        ),
-                        itemCount: _visibleContacts.length,
-                        itemBuilder: (context, idx) {
-                          final contact = _visibleContacts[idx];
-                          return _ContactGridCard(
-                            contact: contact,
-                            onTap: () => _openDetail(contact),
-                            onQuickCall: () =>
-                                CallingOverlay.show(context, contact),
-                          );
-                        },
+                      child: RefreshIndicator(
+                        color: AppTheme.accentCyan,
+                        backgroundColor: AppTheme.bgSurface,
+                        onRefresh: _refreshContacts,
+                        child: visible.isEmpty
+                            ? ListView(
+                                physics:
+                                    const AlwaysScrollableScrollPhysics(),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 24,
+                                  vertical: 64,
+                                ),
+                                children: [
+                                  Icon(
+                                    Icons.person_search_rounded,
+                                    color: Colors.white.withValues(alpha: 0.35),
+                                    size: 48,
+                                  ),
+                                  const SizedBox(height: 12),
+                                  const Text(
+                                    'No matching contacts',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: AppTheme.textPrimary,
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  const Text(
+                                    'Try another filter or search term',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: AppTheme.textSecondary,
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                ],
+                              )
+                            : GridView.builder(
+                                physics:
+                                    const AlwaysScrollableScrollPhysics(),
+                                padding:
+                                    const EdgeInsets.fromLTRB(16, 0, 16, 108),
+                                gridDelegate:
+                                    const SliverGridDelegateWithFixedCrossAxisCount(
+                                  crossAxisCount: 2,
+                                  crossAxisSpacing: 12,
+                                  mainAxisSpacing: 12,
+                                  childAspectRatio: 0.74,
+                                ),
+                                itemCount: visible.length,
+                                itemBuilder: (context, idx) {
+                                  final contact = visible[idx];
+                                  return _ContactGridCard(
+                                    contact: contact,
+                                    onTap: () => _openDetail(contact),
+                                    onQuickCall: () => _quickCall(contact),
+                                  );
+                                },
+                              ),
                       ),
                     ),
                   ],
@@ -312,10 +688,13 @@ class _HomeScreenState extends State<HomeScreen> {
                             onTap: () => setState(() => _navIndex = 2),
                           ),
                           _NavPillItem(
-                            icon: Icons.person_outline_rounded,
-                            label: 'Profile',
+                            icon: Icons.history_rounded,
+                            label: 'Recents',
                             active: _navIndex == 3,
-                            onTap: () => setState(() => _navIndex = 3),
+                            onTap: () {
+                              setState(() => _navIndex = 3);
+                              _refreshRecentCalls();
+                            },
                           ),
                         ],
                       ),
@@ -534,86 +913,327 @@ class _NavPillItem extends StatelessWidget {
   }
 }
 
-class _ProfileTab extends StatelessWidget {
+class _RecentsTab extends StatelessWidget {
   final List<Contact> contacts;
+  final List<RecentCallEntry> recentCalls;
   final int onlineCount;
+  final bool isSyncing;
   final VoidCallback onAddContact;
+  final VoidCallback onSyncContacts;
+  final ValueChanged<Contact> onCallContact;
 
-  const _ProfileTab({
+  const _RecentsTab({
     required this.contacts,
+    required this.recentCalls,
     required this.onlineCount,
+    required this.isSyncing,
     required this.onAddContact,
+    required this.onSyncContacts,
+    required this.onCallContact,
   });
+
+  String _formatTimeAgo(DateTime timestamp) {
+    final diff = DateTime.now().difference(timestamp);
+    if (diff.inSeconds < 60) return 'Just now';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+    if (diff.inHours < 24) return '${diff.inHours}h ago';
+    return '${diff.inDays}d ago';
+  }
+
+  Contact _resolveContact(RecentCallEntry entry) {
+    for (final c in contacts) {
+      if (c.id == entry.contactId) return c;
+    }
+    return Contact(
+      id: entry.contactId,
+      name: entry.name,
+      handle: '@${entry.name.toLowerCase().replaceAll(' ', '')}',
+      phone: entry.phone,
+      email: '',
+      role: 'Contact',
+      category: 'Friends',
+      avatarAsset: entry.avatarAsset,
+      status: 'Offline',
+      lastCall: _formatTimeAgo(entry.timestamp),
+      timezone: 'Local Time',
+      utcOffsetHours: 0,
+      bio: '',
+      gradientColors: avatarPresets.first.gradientColors,
+      motionSpeed: avatarPresets.first.motionSpeed,
+      bobAmplitude: avatarPresets.first.bobAmplitude,
+      phaseOffset: 0,
+      isFavorite: false,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    final me = contacts.isNotEmpty ? contacts.first : initialContacts.first;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 18, 20, 100),
+      padding: const EdgeInsets.fromLTRB(20, 14, 20, 100),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Align(
-            alignment: Alignment.centerLeft,
-            child: Text(
-              'My Contact Card',
-              style: TextStyle(
-                color: AppTheme.textPrimary,
-                fontSize: 24,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
-          const SizedBox(height: 18),
-          SizedBox(
-            height: 220,
-            width: 220,
-            child: LivingAvatarCard(
-              contact: me,
-              borderRadius: BorderRadius.circular(110),
-              zoomScale: 1.08,
-            ),
-          ),
-          const SizedBox(height: 16),
-          const Text(
-            'Your Prism Identity',
-            style: TextStyle(
-              color: AppTheme.textPrimary,
-              fontSize: 20,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            '$onlineCount contacts online · ${contacts.length} total',
-            style: const TextStyle(color: AppTheme.textSecondary, fontSize: 13),
-          ),
-          const SizedBox(height: 24),
-          SizedBox(
-            width: double.infinity,
-            height: 52,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: AppTheme.activePillGradient,
-                borderRadius: BorderRadius.circular(26),
-              ),
-              child: ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.transparent,
-                  shadowColor: Colors.transparent,
+          Row(
+            children: [
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Recent Calls',
+                      style: TextStyle(
+                        color: AppTheme.textPrimary,
+                        fontSize: 24,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    SizedBox(height: 2),
+                    Text(
+                      'Your Prism call history & sync controls',
+                      style: TextStyle(
+                        color: AppTheme.textSecondary,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                  ],
                 ),
-                onPressed: onAddContact,
-                icon: const Icon(Icons.person_add_alt_1_rounded,
-                    color: Colors.white),
-                label: const Text(
-                  'Add New Contact',
-                  style: TextStyle(
-                    color: Colors.white,
+              ),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                decoration: BoxDecoration(
+                  color: AppTheme.cardDark.withValues(alpha: 0.9),
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: AppTheme.cardBorder),
+                ),
+                child: Text(
+                  '$onlineCount/${contacts.length} online',
+                  style: const TextStyle(
+                    color: AppTheme.accentMint,
+                    fontSize: 12,
                     fontWeight: FontWeight.w600,
-                    fontSize: 15,
                   ),
                 ),
               ),
-            ),
+            ],
+          ),
+          const SizedBox(height: 16),
+
+          // Action buttons: Re-sync device contacts + Add New Contact
+          Row(
+            children: [
+              Expanded(
+                child: SizedBox(
+                  height: 46,
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: AppTheme.cardDark.withValues(alpha: 0.85),
+                      side: const BorderSide(color: AppTheme.cardBorder),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(23),
+                      ),
+                    ),
+                    onPressed: isSyncing ? null : onSyncContacts,
+                    icon: isSyncing
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: AppTheme.accentCyan,
+                            ),
+                          )
+                        : const Icon(
+                            Icons.sync_rounded,
+                            color: AppTheme.accentCyan,
+                            size: 18,
+                          ),
+                    label: const Text(
+                      'Sync Contacts',
+                      style: TextStyle(
+                        color: AppTheme.textPrimary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: SizedBox(
+                  height: 46,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: AppTheme.activePillGradient,
+                      borderRadius: BorderRadius.circular(23),
+                    ),
+                    child: ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.transparent,
+                        shadowColor: Colors.transparent,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(23),
+                        ),
+                      ),
+                      onPressed: onAddContact,
+                      icon: const Icon(
+                        Icons.person_add_alt_1_rounded,
+                        color: Colors.white,
+                        size: 18,
+                      ),
+                      label: const Text(
+                        'Add Contact',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+
+          // Recent calls list
+          Expanded(
+            child: recentCalls.isEmpty
+                ? Center(
+                    child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(24),
+                      decoration: BoxDecoration(
+                        color: AppTheme.cardDark.withValues(alpha: 0.78),
+                        borderRadius: BorderRadius.circular(24),
+                        border: Border.all(color: AppTheme.cardBorder),
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.phone_in_talk_rounded,
+                            color: Colors.white.withValues(alpha: 0.4),
+                            size: 40,
+                          ),
+                          const SizedBox(height: 12),
+                          const Text(
+                            'No recent calls yet',
+                            style: TextStyle(
+                              color: AppTheme.textPrimary,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          const Text(
+                            'Calls you start from a contact card or comparison pair appear here.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: AppTheme.textSecondary,
+                              fontSize: 12.5,
+                              height: 1.4,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
+                : ListView.separated(
+                    itemCount: recentCalls.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 10),
+                    itemBuilder: (_, idx) {
+                      final entry = recentCalls[idx];
+                      final contact = _resolveContact(entry);
+                      final isVideo =
+                          entry.mode.toLowerCase().contains('video');
+                      final isGroup =
+                          entry.mode.toLowerCase().contains('group');
+
+                      return Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: AppTheme.cardDark.withValues(alpha: 0.88),
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(color: AppTheme.cardBorder),
+                        ),
+                        child: Row(
+                          children: [
+                            LivingAvatarCircle(
+                              contact: contact,
+                              size: 46,
+                              isSelected: false,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    entry.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: AppTheme.textPrimary,
+                                      fontSize: 14.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Row(
+                                    children: [
+                                      Icon(
+                                        isVideo
+                                            ? Icons.videocam_rounded
+                                            : isGroup
+                                                ? Icons.group_rounded
+                                                : Icons.call_made_rounded,
+                                        size: 13,
+                                        color: isVideo
+                                            ? AppTheme.accentCyan
+                                            : AppTheme.accentMint,
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        '${entry.mode} · ${_formatTimeAgo(entry.timestamp)}',
+                                        style: const TextStyle(
+                                          color: AppTheme.textSecondary,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                            GestureDetector(
+                              onTap: () => onCallContact(contact),
+                              child: Container(
+                                width: 38,
+                                height: 38,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: AppTheme.accentMint
+                                      .withValues(alpha: 0.16),
+                                  border: Border.all(
+                                    color: AppTheme.accentMint
+                                        .withValues(alpha: 0.4),
+                                  ),
+                                ),
+                                child: const Icon(
+                                  Icons.call_rounded,
+                                  color: AppTheme.accentMint,
+                                  size: 18,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
           ),
         ],
       ),
